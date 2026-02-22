@@ -1,184 +1,176 @@
-"""
-بوت تيليجرام لتوليد Pyrofork Session String
-"""
-
 import asyncio
-import logging
-from pyrogram import Client, filters
-from pyrogram.types import Message
+import httpx
+import time
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+from contextlib import asynccontextmanager
 
-logging.basicConfig(level=logging.WARNING)
+# ══════════════════════════════════════════════
+#  CONFIG
+# ══════════════════════════════════════════════
+ACCOUNTS = [
+    {"number": "01008967492", "password": "##1122334455Qq"},
+    {"number": "01018529827", "password": "1052003Mm@#$"},
+]
 
-# ← حط التوكن بتاع البوت هنا
-BOT_TOKEN = "8191513445:AAGZGvHdOFoKy7Ueqs_24JGY9aDWLp6HVBc"
+REFRESH_INTERVAL = 5   # ثواني — السيرفر بيحدث الكروت كل 5 ثواني
+TOKEN_BUFFER     = 90  # ثانية هامش قبل انتهاء التوكن
 
-bot = Client(
-    "session_gen_bot",
-    bot_token=BOT_TOKEN,
-    api_id=2040,
-    api_hash="b18441a1ff607e10a989891a5462e627",
-)
-
-# تخزين بيانات كل مستخدم
-user_data: dict = {}
-
-
-@bot.on_message(filters.command("start") & filters.private)
-async def start(_, msg: Message):
-    user_data[msg.from_user.id] = {}
-    await msg.reply_text(
-        "👋 أهلاً!\n\n"
-        "البوت ده هيساعدك تعمل **Pyrofork Session String**\n"
-        "عشان تستخدمها في بوت الموسيقى على Railway.\n\n"
-        "━━━━━━━━━━━━━━━\n"
-        "**الخطوة 1️⃣**\n"
-        "روح على: https://my.telegram.org\n"
-        "سجّل دخول وافتح **API development tools**\n"
-        "وعمل App جديد لو مش عامل.\n\n"
-        "بعدين ابعتلي الـ **API_ID** (رقم)\n"
-    )
+# ══════════════════════════════════════════════
+#  SHARED STATE — محفوظ في الميموري
+#  كل المستخدمين بياخدوا منه مباشرة
+# ══════════════════════════════════════════════
+state = {
+    0: {"promos": [], "fetched_at": 0},
+    1: {"promos": [], "fetched_at": 0},
+}
+tokens = {
+    0: {"access_token": None, "expires_at": 0},
+    1: {"access_token": None, "expires_at": 0},
+}
 
 
-@bot.on_message(filters.private & ~filters.command("start"))
-async def handle_input(_, msg: Message):
-    uid = msg.from_user.id
-    text = msg.text.strip() if msg.text else ""
+# ══════════════════════════════════════════════
+#  TOKEN — جيب أو جدد
+# ══════════════════════════════════════════════
+async def get_token(client: httpx.AsyncClient, idx: int) -> str | None:
+    t = tokens[idx]
+    if t["access_token"] and t["expires_at"] > time.time() + TOKEN_BUFFER:
+        return t["access_token"]
 
-    if uid not in user_data:
-        await msg.reply_text("ابعت /start الأول!")
+    acc = ACCOUNTS[idx]
+    try:
+        r = await client.post(
+            "https://mobile.vodafone.com.eg/auth/realms/vf-realm/protocol/openid-connect/token",
+            data={
+                "grant_type":    "password",
+                "username":      acc["number"],
+                "password":      acc["password"],
+                "client_secret": "95fd95fb-7489-4958-8ae6-d31a525cd20a",
+                "client_id":     "ana-vodafone-app",
+            },
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept":       "application/json",
+                "User-Agent":   "okhttp/4.11.0",
+            },
+            timeout=15,
+        )
+        data = r.json()
+    except Exception as e:
+        print(f"[Token {idx}] Error: {e}")
+        return None
+
+    if "access_token" not in data:
+        print(f"[Token {idx}] Login failed: {data}")
+        return None
+
+    tokens[idx]["access_token"] = data["access_token"]
+    tokens[idx]["expires_at"]   = time.time() + data.get("expires_in", 300)
+    print(f"[Token {idx}] Refreshed ✓")
+    return tokens[idx]["access_token"]
+
+
+# ══════════════════════════════════════════════
+#  FETCH PROMOS — جيب الكروت
+# ══════════════════════════════════════════════
+async def fetch_promos(client: httpx.AsyncClient, idx: int):
+    acc   = ACCOUNTS[idx]
+    token = await get_token(client, idx)
+    if not token:
         return
 
-    data = user_data[uid]
-    step = data.get("step", "api_id")
-
-    # ── الخطوة 1: API_ID ──
-    if step == "api_id" or "api_id" not in data:
-        if not text.isdigit():
-            await msg.reply_text("❌ الـ API_ID لازم يكون أرقام بس!\nابعتهولي تاني:")
-            return
-        data["api_id"] = int(text)
-        data["step"] = "api_hash"
-        await msg.reply_text(
-            f"✅ API_ID: `{text}`\n\n"
-            "**الخطوة 2️⃣**\n"
-            "دلوقتي ابعتلي الـ **API_HASH** (نص طويل):"
+    try:
+        r = await client.get(
+            "https://web.vodafone.com.eg/services/dxl/ramadanpromo/promotion",
+            params={"@type": "RamadanHub", "channel": "website", "msisdn": acc["number"]},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "User-Agent":    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+                "Accept":        "application/json",
+                "clientId":      "WebsiteConsumer",
+                "api-host":      "PromotionHost",
+                "channel":       "WEB",
+                "Accept-Language": "ar",
+                "msisdn":        acc["number"],
+                "Content-Type":  "application/json",
+                "Referer":       "https://web.vodafone.com.eg/ar/ramadan",
+            },
+            timeout=15,
         )
+        dec = r.json()
+    except Exception as e:
+        print(f"[Promos {idx}] Error: {e}")
+        return
 
-    # ── الخطوة 2: API_HASH ──
-    elif step == "api_hash":
-        if len(text) < 10:
-            await msg.reply_text("❌ الـ API_HASH مش صح!\nابعتهولي تاني:")
-            return
-        data["api_hash"] = text
-        data["step"] = "phone"
-        await msg.reply_text(
-            f"✅ API_HASH اتحفظ\n\n"
-            "**الخطوة 3️⃣**\n"
-            "ابعتلي **رقم تليفونك** مع كود البلد:\n"
-            "مثال: `+201012345678`"
-        )
+    cards = []
+    if isinstance(dec, list):
+        for item in dec:
+            if not isinstance(item, dict) or "pattern" not in item:
+                continue
+            for pat in item["pattern"]:
+                if "action" not in pat:
+                    continue
+                for act in pat["action"]:
+                    c2 = {c["name"]: str(c["value"]) for c in act.get("characteristics", [])}
+                    if not c2:
+                        continue
+                    serial = str(c2.get("CARD_SERIAL", ""))
+                    if len(serial) != 13:
+                        continue
+                    cards.append({
+                        "amount":    c2.get("amount", "0"),
+                        "gift":      c2.get("GIFT_UNITS", "0"),
+                        "remaining": c2.get("REMAINING_DEDICATIONS", "0"),
+                        "serial":    serial,
+                    })
 
-    # ── الخطوة 3: رقم التليفون ──
-    elif step == "phone":
-        if not text.startswith("+"):
-            await msg.reply_text("❌ لازم يبدأ بـ + ومعاه كود البلد!\nمثال: `+201012345678`")
-            return
-        data["phone"] = text
-        data["step"] = "code"
+    cards.sort(key=lambda x: int(x["gift"]), reverse=True)
+    state[idx]["promos"]     = cards
+    state[idx]["fetched_at"] = time.time()
+    print(f"[Promos {idx}] Updated — {len(cards)} cards ✓")
 
-        # ابدأ عميل مؤقت وابعت الكود
-        try:
-            tmp = Client(
-                f"tmp_{uid}",
-                api_id=data["api_id"],
-                api_hash=data["api_hash"],
-                in_memory=True,
+
+# ══════════════════════════════════════════════
+#  BACKGROUND LOOP — بيشتغل كل 5 ثواني
+#  مستقل تماماً عن عدد المستخدمين
+# ══════════════════════════════════════════════
+async def background_loop():
+    async with httpx.AsyncClient() as client:
+        while True:
+            await asyncio.gather(
+                fetch_promos(client, 0),
+                fetch_promos(client, 1),
             )
-            await tmp.connect()
-            sent = await tmp.send_code(text)
-            data["tmp_client"] = tmp
-            data["phone_code_hash"] = sent.phone_code_hash
-            await msg.reply_text(
-                "📱 **اتبعت كود على تيليجرام!**\n\n"
-                "**الخطوة 4️⃣**\n"
-                "ابعتلي الكود اللي وصلك:\n"
-                "مثال: `12345`\n\n"
-                "_(لو الكود جه بمسافات زي `1 2 3 4 5` ابعته بدون مسافات)_"
-            )
-        except Exception as e:
-            data["step"] = "phone"
-            await msg.reply_text(f"❌ غلط في الـ API أو رقم التليفون!\nجرب تاني أو ابعت /start\n\nالخطأ: `{e}`")
-
-    # ── الخطوة 4: الكود ──
-    elif step == "code":
-        code = text.replace(" ", "")
-        tmp: Client = data.get("tmp_client")
-        if not tmp:
-            await msg.reply_text("❌ حصل خطأ! ابعت /start وابدأ من أول.")
-            return
-        try:
-            await tmp.sign_in(
-                data["phone"],
-                data["phone_code_hash"],
-                code,
-            )
-            session = await tmp.export_session_string()
-            await tmp.disconnect()
-            user_data.pop(uid, None)
-
-            await msg.reply_text(
-                "🎉 **تم بنجاح!**\n\n"
-                "الـ **USER_SESSION** بتاعتك:\n\n"
-                f"`{session}`\n\n"
-                "━━━━━━━━━━━━━━━\n"
-                "📋 **خطوات Railway:**\n"
-                "1. افتح مشروعك على Railway\n"
-                "2. روح **Variables**\n"
-                "3. ابحث عن `USER_SESSION`\n"
-                "4. الصق الـ string فوق\n"
-                "5. اضغط Deploy ✅"
-            )
-        except Exception as e:
-            err = str(e)
-            if "two-steps" in err.lower() or "password" in err.lower() or "2fa" in err.lower():
-                data["step"] = "password"
-                data["tmp_client"] = tmp
-                await msg.reply_text(
-                    "🔐 **عندك 2FA (كلمة سر)**\n\n"
-                    "**الخطوة 5️⃣**\n"
-                    "ابعتلي كلمة السر بتاعتك:"
-                )
-            else:
-                await msg.reply_text(f"❌ الكود غلط أو انتهى!\nجرب /start تاني.\n\nالخطأ: `{e}`")
-
-    # ── الخطوة 5: كلمة السر 2FA ──
-    elif step == "password":
-        tmp: Client = data.get("tmp_client")
-        if not tmp:
-            await msg.reply_text("❌ حصل خطأ! ابعت /start وابدأ من أول.")
-            return
-        try:
-            await tmp.check_password(text)
-            session = await tmp.export_session_string()
-            await tmp.disconnect()
-            user_data.pop(uid, None)
-
-            await msg.reply_text(
-                "🎉 **تم بنجاح!**\n\n"
-                "الـ **USER_SESSION** بتاعتك:\n\n"
-                f"`{session}`\n\n"
-                "━━━━━━━━━━━━━━━\n"
-                "📋 **خطوات Railway:**\n"
-                "1. افتح مشروعك على Railway\n"
-                "2. روح **Variables**\n"
-                "3. ابحث عن `USER_SESSION`\n"
-                "4. الصق الـ string فوق\n"
-                "5. اضغط Deploy ✅"
-            )
-        except Exception as e:
-            await msg.reply_text(f"❌ كلمة السر غلط!\nجرب تاني:\n\nالخطأ: `{e}`")
+            await asyncio.sleep(REFRESH_INTERVAL)
 
 
-if __name__ == "__main__":
-    print("✅ البوت شغال!")
-    bot.run()
+# ══════════════════════════════════════════════
+#  APP STARTUP
+# ══════════════════════════════════════════════
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # ابدأ الـ background loop لما السيرفر يشتغل
+    task = asyncio.create_task(background_loop())
+    yield
+    task.cancel()
+
+app = FastAPI(lifespan=lifespan)
+
+
+# ══════════════════════════════════════════════
+#  API ENDPOINTS
+# ══════════════════════════════════════════════
+@app.get("/api/promos/{idx}")
+async def get_promos(idx: int):
+    if idx not in (0, 1):
+        return JSONResponse({"success": False, "promos": []}, status_code=400)
+    return JSONResponse({
+        "success": True,
+        "promos":  state[idx]["promos"],
+    })
+
+@app.get("/")
+async def index():
+    return FileResponse("index.html")
