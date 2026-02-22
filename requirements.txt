@@ -1,2 +1,3 @@
-pyrofork
-TgCrypto
+fastapi
+uvicorn[standard]
+httpx
