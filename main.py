@@ -1,176 +1,347 @@
-import asyncio
-import httpx
-import time
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse, FileResponse
-from fastapi.staticfiles import StaticFiles
-from contextlib import asynccontextmanager
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+بوت رمضان - Ramadan Telegram Bot
+النسخة المحسّنة مع:
+  ✅ Loop داخلي - بيصحى كل دقيقة بدون cron
+  ✅ تذكير السحور قبل الفجر بـ 30 دقيقة
+  ✅ صور متعددة مختلفة لكل صلاة
+  ✅ Logging كامل في ملف + Console
+"""
 
-# ══════════════════════════════════════════════
-#  CONFIG
-# ══════════════════════════════════════════════
-ACCOUNTS = [
-    {"number": "01008967492", "password": "##1122334455Qq"},
-    {"number": "01018529827", "password": "1052003Mm@#$"},
+import json
+import os
+import time
+import random
+import logging
+import requests
+from datetime import datetime
+import pytz
+
+# ====================== إعداد الـ Logging ======================
+LOG_FILE = os.path.join(os.path.dirname(__file__), 'ramadan_bot.log')
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s | %(levelname)s | %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S',
+    handlers=[
+        logging.FileHandler(LOG_FILE, encoding='utf-8'),
+        logging.StreamHandler()
+    ]
+)
+log = logging.getLogger(__name__)
+
+# ====================== إعدادات البوت ======================
+BOT_TOKEN  = '7987087254:AAFZrw48IanT4OV6qni2624e3OJKivBmncY'
+CHANNEL_ID = '@FY_TF'
+GROUP_LINK = 'https://t.me/D_7_k3'
+
+RAMADAN_START = '2026-02-19'
+RAMADAN_END   = '2026-03-21'
+
+TIMEZONE  = pytz.timezone('Africa/Cairo')
+DATA_FILE = os.path.join(os.path.dirname(__file__), 'ramadan_data.json')
+
+# ====================== صور لكل صلاة (ضع روابط صورك هنا) ======================
+PRAYER_IMAGES = {
+    'Fajr': [
+        'https://i.postimg.cc/cL88NXw2/images.jpg',
+        # 'رابط-صورة-فجر-2',
+        # 'رابط-صورة-فجر-3',
+    ],
+    'Dhuhr': [
+        'https://i.postimg.cc/cL88NXw2/images.jpg',
+        # 'رابط-صورة-ظهر-2',
+    ],
+    'Asr': [
+        'https://i.postimg.cc/cL88NXw2/images.jpg',
+        # 'رابط-صورة-عصر-2',
+    ],
+    'Maghrib': [
+        'https://i.postimg.cc/nVBNq6jW/1771600774558.png',
+        # 'رابط-صورة-مغرب-2',
+    ],
+    'Isha': [
+        'https://i.postimg.cc/cL88NXw2/images.jpg',
+        # 'رابط-صورة-عشاء-2',
+    ],
+    'Suhoor': [
+        'https://i.postimg.cc/cL88NXw2/images.jpg',
+        # 'رابط-صورة-سحور-2',
+    ],
+}
+
+# ====================== بيانات الصلوات ======================
+PRAYERS = {
+    'Fajr': {
+        'name': 'الفجر', 'emoji': '🌅',
+        'msg': "الصلاة خير من النوم 🤍\nقم وصلِّ ركعتين قبل أن يفوتك الفجر"
+    },
+    'Dhuhr': {
+        'name': 'الظهر', 'emoji': '🕛',
+        'msg': "توقف لحظة عن مشاغل الدنيا\nوصلِّ ركعاتك لله 🤍"
+    },
+    'Asr': {
+        'name': 'العصر', 'emoji': '🌤️',
+        'msg': "﴿حَافِظُوا عَلَى الصَّلَوَاتِ وَالصَّلَاةِ الْوُسْطَىٰ﴾\nصلاة العصر هي الصلاة الوسطى 🤍"
+    },
+    'Isha': {
+        'name': 'العشاء', 'emoji': '🌙',
+        'msg': "اختم يومك بطاعة الله\nصلِّ العشاء وأنت في أحسن حال 🤍"
+    },
+}
+
+# ====================== نصوص الصلاة على النبي ======================
+SALAWAT = [
+    "🌹 *اللهم صلِّ على محمد وعلى آل محمد*\nكما صليت على إبراهيم وعلى آل إبراهيم إنك حميد مجيد 💫",
+    "🌹 *صلوا على النبي* ﷺ\n«من صلى عليّ صلاةً صلى الله عليه بها عشراً»",
+    "🌹 *اللهم صلِّ وسلم وبارك على سيدنا محمد* ﷺ\nأكثروا من الصلاة عليه في هذا الشهر الكريم 💛",
+    "🌹 *صلِّ على النبي الآن* ﷺ\n«أولى الناس بي يوم القيامة أكثرهم عليّ صلاةً»",
+    "🌹 *اللهم صلِّ على محمد* ﷺ\nلحظة .. صلِّ عليه الآن قبل ما تكمل ✨",
 ]
 
-REFRESH_INTERVAL = 5   # ثواني — السيرفر بيحدث الكروت كل 5 ثواني
-TOKEN_BUFFER     = 90  # ثانية هامش قبل انتهاء التوكن
-
-# ══════════════════════════════════════════════
-#  SHARED STATE — محفوظ في الميموري
-#  كل المستخدمين بياخدوا منه مباشرة
-# ══════════════════════════════════════════════
-state = {
-    0: {"promos": [], "fetched_at": 0},
-    1: {"promos": [], "fetched_at": 0},
-}
-tokens = {
-    0: {"access_token": None, "expires_at": 0},
-    1: {"access_token": None, "expires_at": 0},
-}
-
-
-# ══════════════════════════════════════════════
-#  TOKEN — جيب أو جدد
-# ══════════════════════════════════════════════
-async def get_token(client: httpx.AsyncClient, idx: int) -> str | None:
-    t = tokens[idx]
-    if t["access_token"] and t["expires_at"] > time.time() + TOKEN_BUFFER:
-        return t["access_token"]
-
-    acc = ACCOUNTS[idx]
-    try:
-        r = await client.post(
-            "https://mobile.vodafone.com.eg/auth/realms/vf-realm/protocol/openid-connect/token",
-            data={
-                "grant_type":    "password",
-                "username":      acc["number"],
-                "password":      acc["password"],
-                "client_secret": "95fd95fb-7489-4958-8ae6-d31a525cd20a",
-                "client_id":     "ana-vodafone-app",
-            },
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "Accept":       "application/json",
-                "User-Agent":   "okhttp/4.11.0",
-            },
-            timeout=15,
-        )
-        data = r.json()
-    except Exception as e:
-        print(f"[Token {idx}] Error: {e}")
-        return None
-
-    if "access_token" not in data:
-        print(f"[Token {idx}] Login failed: {data}")
-        return None
-
-    tokens[idx]["access_token"] = data["access_token"]
-    tokens[idx]["expires_at"]   = time.time() + data.get("expires_in", 300)
-    print(f"[Token {idx}] Refreshed ✓")
-    return tokens[idx]["access_token"]
+# ====================== نصوص السحور ======================
+SUHOOR_MESSAGES = [
+    (
+        "🌙 *تذكير السحور* 🌙\n\n"
+        "باقي 30 دقيقة على أذان الفجر\n"
+        "«تسحروا فإن في السحور بركة» ﷺ 🍽️\n\n"
+        "اللهم بارك لنا في سحورنا وأعنا على صيامنا"
+    ),
+    (
+        "⏰ *السحور السحور!* ⏰\n\n"
+        "باقي نص ساعة على الفجر\n"
+        "قوموا تسحروا واشربوا ماية كتير 💧\n\n"
+        "«تسحروا فإن في السحور بركة» ﷺ"
+    ),
+    (
+        "🌟 *وقت السحور* 🌟\n\n"
+        "اللهم بارك لنا في رزقنا 🤍\n"
+        "باقي 30 دقيقة على الإمساك\n\n"
+        "«تسحروا فإن في السحور بركة» ﷺ"
+    ),
+]
 
 
-# ══════════════════════════════════════════════
-#  FETCH PROMOS — جيب الكروت
-# ══════════════════════════════════════════════
-async def fetch_promos(client: httpx.AsyncClient, idx: int):
-    acc   = ACCOUNTS[idx]
-    token = await get_token(client, idx)
-    if not token:
-        return
+# ====================== تحميل/حفظ البيانات ======================
+def load_data():
+    if os.path.exists(DATA_FILE):
+        with open(DATA_FILE, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    else:
+        data = {}
 
-    try:
-        r = await client.get(
-            "https://web.vodafone.com.eg/services/dxl/ramadanpromo/promotion",
-            params={"@type": "RamadanHub", "channel": "website", "msisdn": acc["number"]},
-            headers={
-                "Authorization": f"Bearer {token}",
-                "User-Agent":    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-                "Accept":        "application/json",
-                "clientId":      "WebsiteConsumer",
-                "api-host":      "PromotionHost",
-                "channel":       "WEB",
-                "Accept-Language": "ar",
-                "msisdn":        acc["number"],
-                "Content-Type":  "application/json",
-                "Referer":       "https://web.vodafone.com.eg/ar/ramadan",
-            },
-            timeout=15,
-        )
-        dec = r.json()
-    except Exception as e:
-        print(f"[Promos {idx}] Error: {e}")
-        return
-
-    cards = []
-    if isinstance(dec, list):
-        for item in dec:
-            if not isinstance(item, dict) or "pattern" not in item:
-                continue
-            for pat in item["pattern"]:
-                if "action" not in pat:
-                    continue
-                for act in pat["action"]:
-                    c2 = {c["name"]: str(c["value"]) for c in act.get("characteristics", [])}
-                    if not c2:
-                        continue
-                    serial = str(c2.get("CARD_SERIAL", ""))
-                    if len(serial) != 13:
-                        continue
-                    cards.append({
-                        "amount":    c2.get("amount", "0"),
-                        "gift":      c2.get("GIFT_UNITS", "0"),
-                        "remaining": c2.get("REMAINING_DEDICATIONS", "0"),
-                        "serial":    serial,
-                    })
-
-    cards.sort(key=lambda x: int(x["gift"]), reverse=True)
-    state[idx]["promos"]     = cards
-    state[idx]["fetched_at"] = time.time()
-    print(f"[Promos {idx}] Updated — {len(cards)} cards ✓")
+    data.setdefault('sent_date',   '')
+    data.setdefault('messages',    [])
+    data.setdefault('prayer_sent', [])
+    data.setdefault('salah_hour',  -1)
+    data.setdefault('suhoor_sent', False)
+    return data
 
 
-# ══════════════════════════════════════════════
-#  BACKGROUND LOOP — بيشتغل كل 5 ثواني
-#  مستقل تماماً عن عدد المستخدمين
-# ══════════════════════════════════════════════
-async def background_loop():
-    async with httpx.AsyncClient() as client:
-        while True:
-            await asyncio.gather(
-                fetch_promos(client, 0),
-                fetch_promos(client, 1),
-            )
-            await asyncio.sleep(REFRESH_INTERVAL)
+def save_data(data):
+    with open(DATA_FILE, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-# ══════════════════════════════════════════════
-#  APP STARTUP
-# ══════════════════════════════════════════════
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # ابدأ الـ background loop لما السيرفر يشتغل
-    task = asyncio.create_task(background_loop())
-    yield
-    task.cancel()
-
-app = FastAPI(lifespan=lifespan)
-
-
-# ══════════════════════════════════════════════
-#  API ENDPOINTS
-# ══════════════════════════════════════════════
-@app.get("/api/promos/{idx}")
-async def get_promos(idx: int):
-    if idx not in (0, 1):
-        return JSONResponse({"success": False, "promos": []}, status_code=400)
-    return JSONResponse({
-        "success": True,
-        "promos":  state[idx]["promos"],
+# ====================== دوال Telegram ======================
+def _keyboard():
+    return json.dumps({
+        'inline_keyboard': [[
+            {'text': 'الـــــ𓆩العـصابــــه𓆪ـــــه', 'url': GROUP_LINK}
+        ]]
     })
 
-@app.get("/")
-async def index():
-    return FileResponse("index.html")
+
+def send_message(text):
+    payload = {
+        'chat_id':      CHANNEL_ID,
+        'text':         text,
+        'parse_mode':   'Markdown',
+        'reply_markup': _keyboard()
+    }
+    try:
+        resp   = requests.post(f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage', data=payload, timeout=10)
+        result = resp.json()
+        msg_id = result.get('result', {}).get('message_id')
+        if not msg_id:
+            log.error(f'sendMessage فشل: {result}')
+        return msg_id
+    except Exception as e:
+        log.error(f'sendMessage exception: {e}')
+        return None
+
+
+def send_photo(photo_url, caption):
+    payload = {
+        'chat_id':      CHANNEL_ID,
+        'photo':        photo_url,
+        'caption':      caption,
+        'parse_mode':   'Markdown',
+        'reply_markup': _keyboard()
+    }
+    try:
+        resp   = requests.post(f'https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto', data=payload, timeout=10)
+        result = resp.json()
+        msg_id = result.get('result', {}).get('message_id')
+        if not msg_id:
+            log.error(f'sendPhoto فشل: {result}')
+        return msg_id
+    except Exception as e:
+        log.error(f'sendPhoto exception: {e}')
+        return None
+
+
+def delete_message(message_id):
+    payload = {'chat_id': CHANNEL_ID, 'message_id': message_id}
+    try:
+        requests.post(f'https://api.telegram.org/bot{BOT_TOKEN}/deleteMessage', data=payload, timeout=10)
+    except Exception as e:
+        log.error(f'deleteMessage exception: {e}')
+
+
+# ====================== جلب مواقيت الصلاة ======================
+def get_prayer_times(date_str):
+    url    = f'https://api.aladhan.com/v1/timingsByCity/{date_str}'
+    params = {'city': 'Cairo', 'country': 'Egypt', 'method': 5}
+    try:
+        resp = requests.get(url, params=params, timeout=10)
+        data = resp.json()
+        return data['data']['timings']
+    except Exception as e:
+        log.error(f'get_prayer_times exception: {e}')
+        return None
+
+
+# ====================== تحويل وقت الصلاة لـ timestamp ======================
+def prayer_to_ts(today, time_str):
+    dt = datetime.strptime(f"{today} {time_str}", '%Y-%m-%d %H:%M')
+    return int(TIMEZONE.localize(dt).timestamp())
+
+
+# ====================== دورة عمل واحدة (تتكرر كل دقيقة) ======================
+def tick():
+    now        = datetime.now(TIMEZONE)
+    today      = now.strftime('%Y-%m-%d')
+    current_h  = now.hour
+    current_ts = int(time.time())
+
+    # تحقق من فترة رمضان - صامت مش بيطبع
+    if today < RAMADAN_START or today > RAMADAN_END:
+        return
+
+    data = load_data()
+
+    # إعادة تعيين البيانات لو يوم جديد
+    if data['sent_date'] != today:
+        log.info(f'📅 يوم جديد: {today} - تم إعادة تعيين البيانات')
+        data.update({
+            'sent_date':   today,
+            'messages':    [],
+            'prayer_sent': [],
+            'salah_hour':  -1,
+            'suhoor_sent': False
+        })
+
+    # ======= حذف الرسائل التي فات عليها 15 دقيقة =======
+    for msg in data['messages']:
+        if not msg['deleted'] and current_ts > msg['send_time'] + 900:
+            delete_message(msg['message_id'])
+            msg['deleted'] = True
+            log.info(f'🗑️ تم حذف رسالة ID: {msg["message_id"]}')
+    save_data(data)
+
+    # ======= جلب مواقيت الصلاة =======
+    timings = get_prayer_times(today)
+    if not timings:
+        log.error('❌ فشل في جلب مواقيت الصلاة')
+        return
+
+    # ======= 1. صلاة على النبي كل ساعة =======
+    if data['salah_hour'] != current_h:
+        msg_id = send_message(random.choice(SALAWAT))
+        if msg_id:
+            data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
+            log.info(f'🌹 تم إرسال صلاة على النبي - الساعة {current_h}:00')
+        data['salah_hour'] = current_h
+        save_data(data)
+
+    # ======= 2. تذكير السحور (قبل الفجر بـ 30 دقيقة) =======
+    if not data['suhoor_sent']:
+        suhoor_ts = prayer_to_ts(today, timings['Fajr']) - 1800  # 30 دقيقة قبل الفجر
+        if abs(current_ts - suhoor_ts) <= 90:
+            photo_url = random.choice(PRAYER_IMAGES['Suhoor'])
+            msg_id    = send_photo(photo_url, random.choice(SUHOOR_MESSAGES))
+            if msg_id:
+                data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
+                log.info('🌙 تم إرسال تذكير السحور')
+            data['suhoor_sent'] = True
+            save_data(data)
+
+    # ======= 3. تذكير مواقيت الصلوات الخمس =======
+    for key, info in PRAYERS.items():
+        if key in data['prayer_sent']:
+            continue
+        if abs(current_ts - prayer_to_ts(today, timings[key])) <= 90:
+            photo_url = random.choice(PRAYER_IMAGES[key])
+            caption   = (
+                f"{info['emoji']} *حان الآن وقت صلاة {info['name']}* {info['emoji']}\n\n"
+                f"{info['msg']}\n\n"
+                "﴿إِنَّ الصَّلَاةَ كَانَتْ عَلَى الْمُؤْمِنِينَ كِتَابًا مَّوْقُوتًا﴾"
+            )
+            msg_id = send_photo(photo_url, caption)
+            if msg_id:
+                data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
+                log.info(f'🕌 تم إرسال تذكير صلاة {info["name"]}')
+            data['prayer_sent'].append(key)
+            save_data(data)
+            break
+
+    # ======= 4. أذان المغرب والإفطار =======
+    if 'Maghrib' not in data['prayer_sent']:
+        if abs(current_ts - prayer_to_ts(today, timings['Maghrib'])) <= 90:
+            photo_url = random.choice(PRAYER_IMAGES['Maghrib'])
+            caption   = (
+                "🕌 *أذان المغرب الآن* 🌙\n\n"
+                "مبارك عليكم الإفطار في هذا الشهر الكريم رمضان ١٤٤٧\n"
+                "اللهم تقبل منا الصيام والقيام واغفر لنا يا أرحم الراحمين 🍽️\n\n"
+                "﴿وَكُلُوا وَاشْرَبُوا حَتَّىٰ يَتَبَيَّنَ لَكُمُ الْخَيْطُ الْأَبْيَضُ مِنَ الْخَيْطِ الْأَسْوَدِ مِنَ الْفَجْرِ﴾"
+            )
+            msg_id = send_photo(photo_url, caption)
+            if msg_id:
+                data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
+                data['prayer_sent'].append('Maghrib')
+                save_data(data)
+                log.info('🌙 تم إرسال رسالة المغرب والإفطار')
+
+
+# ====================== الـ Loop الرئيسي ======================
+def main():
+    log.info('=' * 50)
+    log.info('🚀 البوت اشتغل - بيصحى كل دقيقة تلقائياً')
+    log.info('=' * 50)
+
+    # ======= رسالة تأكيد الاشتغال =======
+    startup_msg = (
+        "✅ *البوت اشتغل دلوقتي* ✅\n\n"
+        "🌹 *اللهم صلِّ وسلم وبارك على سيدنا محمد* ﷺ\n\n"
+        "_البوت شغال وهيبعت تذكيرات رمضان تلقائياً_ 🤍"
+    )
+    msg_id = send_message(startup_msg)
+    if msg_id:
+        log.info('✅ تم إرسال رسالة تأكيد الاشتغال')
+    else:
+        log.error('❌ فشل إرسال رسالة التأكيد - تحقق من التوكن والقناة')
+
+    while True:
+        try:
+            tick()
+        except Exception as e:
+            log.error(f'❌ خطأ غير متوقع: {e}')
+
+        time.sleep(60)  # استنى دقيقة وكرر
+
+
+if __name__ == '__main__':
+    main()
