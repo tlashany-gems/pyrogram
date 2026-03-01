@@ -7,6 +7,7 @@
   ✅ تذكير السحور قبل الفجر بـ 30 دقيقة
   ✅ صور متعددة مختلفة لكل صلاة
   ✅ Logging كامل في ملف + Console
+  ✅ ألوان الأزرار: إفطار=أخضر | فجر+سحور=أحمر | باقي=أزرق
 """
 
 import json
@@ -48,7 +49,6 @@ PRAYER_IMAGES = {
     'Fajr': [
         'https://i.postimg.cc/cL88NXw2/images.jpg',
         # 'رابط-صورة-فجر-2',
-        # 'رابط-صورة-فجر-3',
     ],
     'Dhuhr': [
         'https://i.postimg.cc/cL88NXw2/images.jpg',
@@ -76,19 +76,23 @@ PRAYER_IMAGES = {
 PRAYERS = {
     'Fajr': {
         'name': 'الفجر', 'emoji': '🌅',
-        'msg': "الصلاة خير من النوم 🤍\nقم وصلِّ ركعتين قبل أن يفوتك الفجر"
+        'msg': "الصلاة خير من النوم 🤍\nقم وصلِّ ركعتين قبل أن يفوتك الفجر",
+        'style': 'danger'       # 🔴 أحمر
     },
     'Dhuhr': {
         'name': 'الظهر', 'emoji': '🕛',
-        'msg': "توقف لحظة عن مشاغل الدنيا\nوصلِّ ركعاتك لله 🤍"
+        'msg': "توقف لحظة عن مشاغل الدنيا\nوصلِّ ركعاتك لله 🤍",
+        'style': 'primary'      # 🔵 أزرق
     },
     'Asr': {
         'name': 'العصر', 'emoji': '🌤️',
-        'msg': "﴿حَافِظُوا عَلَى الصَّلَوَاتِ وَالصَّلَاةِ الْوُسْطَىٰ﴾\nصلاة العصر هي الصلاة الوسطى 🤍"
+        'msg': "﴿حَافِظُوا عَلَى الصَّلَوَاتِ وَالصَّلَاةِ الْوُسْطَىٰ﴾\nصلاة العصر هي الصلاة الوسطى 🤍",
+        'style': 'primary'      # 🔵 أزرق
     },
     'Isha': {
         'name': 'العشاء', 'emoji': '🌙',
-        'msg': "اختم يومك بطاعة الله\nصلِّ العشاء وأنت في أحسن حال 🤍"
+        'msg': "اختم يومك بطاعة الله\nصلِّ العشاء وأنت في أحسن حال 🤍",
+        'style': 'primary'      # 🔵 أزرق
     },
 }
 
@@ -146,20 +150,25 @@ def save_data(data):
 
 
 # ====================== دوال Telegram ======================
-def _keyboard():
+# style: 'primary'=أزرق | 'success'=أخضر | 'danger'=أحمر
+def _keyboard(style='primary'):
     return json.dumps({
         'inline_keyboard': [[
-            {'text': 'الـــــ𓆩العـصابــــه𓆪ـــــه', 'url': GROUP_LINK}
+            {
+                'text':  'الـــــ𓆩العـصابــــه𓆪ـــــه',
+                'url':   GROUP_LINK,
+                'style': style
+            }
         ]]
     })
 
 
-def send_message(text):
+def send_message(text, style='primary'):
     payload = {
         'chat_id':      CHANNEL_ID,
         'text':         text,
         'parse_mode':   'Markdown',
-        'reply_markup': _keyboard()
+        'reply_markup': _keyboard(style)
     }
     try:
         resp   = requests.post(f'https://api.telegram.org/bot{BOT_TOKEN}/sendMessage', data=payload, timeout=10)
@@ -173,13 +182,13 @@ def send_message(text):
         return None
 
 
-def send_photo(photo_url, caption):
+def send_photo(photo_url, caption, style='primary'):
     payload = {
         'chat_id':      CHANNEL_ID,
         'photo':        photo_url,
         'caption':      caption,
         'parse_mode':   'Markdown',
-        'reply_markup': _keyboard()
+        'reply_markup': _keyboard(style)
     }
     try:
         resp   = requests.post(f'https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto', data=payload, timeout=10)
@@ -258,28 +267,28 @@ def tick():
         log.error('❌ فشل في جلب مواقيت الصلاة')
         return
 
-    # ======= 1. صلاة على النبي كل ساعة =======
+    # ======= 1. صلاة على النبي كل ساعة - أزرق =======
     if data['salah_hour'] != current_h:
-        msg_id = send_message(random.choice(SALAWAT))
+        msg_id = send_message(random.choice(SALAWAT), style='primary')
         if msg_id:
             data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
             log.info(f'🌹 تم إرسال صلاة على النبي - الساعة {current_h}:00')
         data['salah_hour'] = current_h
         save_data(data)
 
-    # ======= 2. تذكير السحور (قبل الفجر بـ 30 دقيقة) =======
+    # ======= 2. تذكير السحور - أحمر =======
     if not data['suhoor_sent']:
-        suhoor_ts = prayer_to_ts(today, timings['Fajr']) - 1800  # 30 دقيقة قبل الفجر
+        suhoor_ts = prayer_to_ts(today, timings['Fajr']) - 1800
         if abs(current_ts - suhoor_ts) <= 90:
             photo_url = random.choice(PRAYER_IMAGES['Suhoor'])
-            msg_id    = send_photo(photo_url, random.choice(SUHOOR_MESSAGES))
+            msg_id    = send_photo(photo_url, random.choice(SUHOOR_MESSAGES), style='danger')
             if msg_id:
                 data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
                 log.info('🌙 تم إرسال تذكير السحور')
             data['suhoor_sent'] = True
             save_data(data)
 
-    # ======= 3. تذكير مواقيت الصلوات الخمس =======
+    # ======= 3. تذكير مواقيت الصلوات (كل صلاة بلونها) =======
     for key, info in PRAYERS.items():
         if key in data['prayer_sent']:
             continue
@@ -290,15 +299,15 @@ def tick():
                 f"{info['msg']}\n\n"
                 "﴿إِنَّ الصَّلَاةَ كَانَتْ عَلَى الْمُؤْمِنِينَ كِتَابًا مَّوْقُوتًا﴾"
             )
-            msg_id = send_photo(photo_url, caption)
+            msg_id = send_photo(photo_url, caption, style=info['style'])
             if msg_id:
                 data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
-                log.info(f'🕌 تم إرسال تذكير صلاة {info["name"]}')
+                log.info(f'🕌 تم إرسال تذكير صلاة {info["name"]} - style: {info["style"]}')
             data['prayer_sent'].append(key)
             save_data(data)
             break
 
-    # ======= 4. أذان المغرب والإفطار =======
+    # ======= 4. أذان المغرب والإفطار - أخضر =======
     if 'Maghrib' not in data['prayer_sent']:
         if abs(current_ts - prayer_to_ts(today, timings['Maghrib'])) <= 90:
             photo_url = random.choice(PRAYER_IMAGES['Maghrib'])
@@ -308,12 +317,12 @@ def tick():
                 "اللهم تقبل منا الصيام والقيام واغفر لنا يا أرحم الراحمين 🍽️\n\n"
                 "﴿وَكُلُوا وَاشْرَبُوا حَتَّىٰ يَتَبَيَّنَ لَكُمُ الْخَيْطُ الْأَبْيَضُ مِنَ الْخَيْطِ الْأَسْوَدِ مِنَ الْفَجْرِ﴾"
             )
-            msg_id = send_photo(photo_url, caption)
+            msg_id = send_photo(photo_url, caption, style='success')   # 🟢 أخضر
             if msg_id:
                 data['messages'].append({'message_id': msg_id, 'send_time': current_ts, 'deleted': False})
                 data['prayer_sent'].append('Maghrib')
                 save_data(data)
-                log.info('🌙 تم إرسال رسالة المغرب والإفطار')
+                log.info('🌙 تم إرسال رسالة المغرب والإفطار - style: success')
 
 
 # ====================== الـ Loop الرئيسي ======================
@@ -322,13 +331,13 @@ def main():
     log.info('🚀 البوت اشتغل - بيصحى كل دقيقة تلقائياً')
     log.info('=' * 50)
 
-    # ======= رسالة تأكيد الاشتغال =======
+    # ======= رسالة تأكيد الاشتغال - أزرق =======
     startup_msg = (
         "✅ *البوت اشتغل دلوقتي* ✅\n\n"
         "🌹 *اللهم صلِّ وسلم وبارك على سيدنا محمد* ﷺ\n\n"
         "_البوت شغال وهيبعت تذكيرات رمضان تلقائياً_ 🤍"
     )
-    msg_id = send_message(startup_msg)
+    msg_id = send_message(startup_msg, style='primary')
     if msg_id:
         log.info('✅ تم إرسال رسالة تأكيد الاشتغال')
     else:
@@ -340,7 +349,7 @@ def main():
         except Exception as e:
             log.error(f'❌ خطأ غير متوقع: {e}')
 
-        time.sleep(60)  # استنى دقيقة وكرر
+        time.sleep(60)
 
 
 if __name__ == '__main__':
